@@ -1,6 +1,6 @@
 # Behavioral Validation
 
-Read only when maintaining or evaluating the skill. The suite defines seven development cases: three review cases plus user-edit preservation, blocked verification, severity calibration, and review-only scope. Definition is not execution evidence; consult saved reports for actual runs and their limitations. Parallel integration is not covered.
+Read only when maintaining or evaluating the skill. The suite defines fourteen development cases: guarded, boundary, preexisting, preserve-edits, blocked-check, severity, review-boundary, packet-review, same-turn-claim, no-new-evidence, layer-break, plan-contract, open-fork, and untested-input. These fourteen tune the rules. This change adds no held-out confirmation cases. Definition is not execution evidence; consult saved reports for actual runs and their limitations. packet-review covers only the independent review packet. General parallel integration remains uncovered.
 
 ## Plan and Extend Cases
 

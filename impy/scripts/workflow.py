@@ -1,14 +1,63 @@
-"""Validate checkpoints or find them: python3 workflow.py validate FILE | find WORKSPACE."""
+"""Validate, find, save, or migrate checkpoints.
+
+python3 workflow.py validate WORKFLOW_ID
+python3 workflow.py find WORKSPACE
+python3 workflow.py save [DOCUMENT.json]
+python3 workflow.py migrate FILE.json
+"""
 import argparse
-import hashlib
 import json
+import sqlite3
+import sys
 from datetime import datetime
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA = json.loads((ROOT / 'references/workflow.schema.json').read_text())
+VERSION = 1
+DDL = """
+CREATE TABLE IF NOT EXISTS workflow (
+    workflow_id TEXT PRIMARY KEY CHECK (length(workflow_id) > 0),
+    goal TEXT NOT NULL CHECK (length(goal) > 0),
+    workspace TEXT NOT NULL CHECK (length(workspace) > 0),
+    status TEXT NOT NULL CHECK (status IN ('running', 'blocked', 'interrupted', 'completed', 'cancelled')),
+    created_at TEXT NOT NULL CHECK (length(created_at) > 0),
+    updated_at TEXT NOT NULL CHECK (length(updated_at) > 0),
+    next_action TEXT
+);
+CREATE TABLE IF NOT EXISTS baseline (
+    workflow_id TEXT NOT NULL REFERENCES workflow(workflow_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    value TEXT NOT NULL CHECK (length(value) > 0),
+    PRIMARY KEY (workflow_id, position)
+);
+CREATE TABLE IF NOT EXISTS constraint_item (
+    workflow_id TEXT NOT NULL REFERENCES workflow(workflow_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    value TEXT NOT NULL CHECK (length(value) > 0),
+    PRIMARY KEY (workflow_id, position)
+);
+CREATE TABLE IF NOT EXISTS todo (
+    workflow_id TEXT NOT NULL REFERENCES workflow(workflow_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    id TEXT NOT NULL CHECK (length(id) > 0),
+    action TEXT NOT NULL CHECK (length(action) > 0),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'blocked', 'skipped')),
+    acceptance TEXT NOT NULL CHECK (length(acceptance) > 0),
+    updated_at TEXT NOT NULL CHECK (length(updated_at) > 0),
+    note TEXT,
+    PRIMARY KEY (workflow_id, position),
+    UNIQUE (workflow_id, id)
+);
+CREATE INDEX IF NOT EXISTS workflow_workspace ON workflow(workspace);
+"""
+
+
+def db_path():
+    return Path.home() / '.local/state/impy/workflow.sqlite3'
+
 
 def validate(data):
-    schema = json.loads((Path(__file__).resolve().parent.parent / 'references/workflow.schema.json').read_text())
-
     def check(value, spec, location):
         types = {'object': dict, 'array': list, 'string': str, 'null': type(None)}
         expected = spec.get('type', [])
@@ -36,7 +85,7 @@ def validate(data):
                 if 'T' not in value or datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo is None:
                     raise ValueError(f'{location}: timestamp needs timezone')
 
-    check(data, schema, 'workflow')
+    check(data, SCHEMA, 'workflow')
     todos = data['todos']
     if len({t['id'] for t in todos}) != len(todos):
         raise ValueError('duplicate todo IDs')
@@ -52,34 +101,144 @@ def validate(data):
         raise ValueError('completed workflow has unresolved todos')
 
 
+def connect():
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys=ON')
+    conn.execute('PRAGMA journal_mode=DELETE').fetchone()
+    conn.execute('PRAGMA busy_timeout=5000')
+    version = conn.execute('PRAGMA user_version').fetchone()[0]
+    if version == 0:
+        conn.executescript(DDL)
+        conn.execute('PRAGMA foreign_keys=ON')
+        conn.execute(f'PRAGMA user_version={VERSION}')
+        conn.commit()
+    elif version != VERSION:
+        conn.close()
+        raise ValueError(f'{path}: unsupported checkpoint version {version}')
+    return conn
+
+
+def _read(conn, workflow_id):
+    row = conn.execute(
+        'SELECT workflow_id, goal, workspace, status, created_at, updated_at, next_action'
+        ' FROM workflow WHERE workflow_id=?',
+        (workflow_id,)).fetchone()
+    if row is None:
+        raise ValueError(f'No workflow {workflow_id}')
+    data = dict(row)
+    data['baseline'] = [item[0] for item in conn.execute(
+        'SELECT value FROM baseline WHERE workflow_id=? ORDER BY position', (workflow_id,))]
+    data['constraints'] = [item[0] for item in conn.execute(
+        'SELECT value FROM constraint_item WHERE workflow_id=? ORDER BY position', (workflow_id,))]
+    data['todos'] = [
+        dict(item) for item in conn.execute(
+            'SELECT id, action, status, acceptance, updated_at, note FROM todo'
+            ' WHERE workflow_id=? ORDER BY position',
+            (workflow_id,))]
+    return data
+
+
+def load(workflow_id):
+    conn = connect()
+    try:
+        return _read(conn, workflow_id)
+    finally:
+        conn.close()
+
+def _replace(conn, data):
+    workflow_id = data['workflow_id']
+    conn.execute('DELETE FROM todo WHERE workflow_id=?', (workflow_id,))
+    conn.execute('DELETE FROM baseline WHERE workflow_id=?', (workflow_id,))
+    conn.execute('DELETE FROM constraint_item WHERE workflow_id=?', (workflow_id,))
+    conn.execute('DELETE FROM workflow WHERE workflow_id=?', (workflow_id,))
+    conn.execute(
+        'INSERT INTO workflow(workflow_id, goal, workspace, status, created_at, updated_at, next_action)'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+        (data['workflow_id'], data['goal'], data['workspace'], data['status'],
+         data['created_at'], data['updated_at'], data['next_action']))
+    conn.executemany(
+        'INSERT INTO baseline(workflow_id, position, value) VALUES (?, ?, ?)',
+        ((workflow_id, index, value) for index, value in enumerate(data['baseline'])))
+    conn.executemany(
+        'INSERT INTO constraint_item(workflow_id, position, value) VALUES (?, ?, ?)',
+        ((workflow_id, index, value) for index, value in enumerate(data['constraints'])))
+    conn.executemany(
+        'INSERT INTO todo(workflow_id, position, id, action, status, acceptance, updated_at, note)'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        ((workflow_id, index, todo['id'], todo['action'], todo['status'], todo['acceptance'],
+          todo['updated_at'], todo['note']) for index, todo in enumerate(data['todos'])))
+
+
+def save(data):
+    validate(data)
+    conn = connect()
+    try:
+        with conn:
+            _replace(conn, data)
+    finally:
+        conn.close()
+    return db_path()
+
+
+def migrate(source):
+    save(json.loads(Path(source).read_text()))
+    return db_path()
+
+
 def find(workspace):
     root = Path(workspace).resolve()
-    key = hashlib.sha256(str(root).encode()).hexdigest()[:16]
-    locations = [root / '.impy/workflows', Path.home() / '.impy/workflows' / key]
-    matches = []
-    for location in locations:
-        for path in sorted(location.glob('*.json')):
+    conn = connect()
+    try:
+        matches = []
+        for row in conn.execute('SELECT workflow_id, workspace FROM workflow ORDER BY workflow_id'):
             try:
-                data = json.loads(path.read_text())
-                validate(data)
-                if Path(data['workspace']).resolve() == root:
-                    matches.append(path.resolve())
-            except (ValueError, OSError) as error:
-                print(f'Invalid checkpoint {path}: {error}')
-    return matches
+                if Path(row['workspace']).resolve() != root:
+                    continue
+            except OSError:
+                continue
+            try:
+                validate(_read(conn, row['workflow_id']))
+            except ValueError as error:
+                print(f'Invalid checkpoint {row["workflow_id"]}: {error}', file=sys.stderr)
+                continue
+            matches.append(row['workflow_id'])
+        return matches
+    finally:
+        conn.close()
+
+
+def _document(source):
+    text = Path(source).read_text() if source else sys.stdin.read()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'workflow document is not JSON: {error}') from error
+    if not isinstance(data, dict):
+        raise ValueError('workflow document must be an object')
+    return data
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['validate', 'find'])
-    parser.add_argument('path')
+    parser.add_argument('action', choices=['validate', 'find', 'save', 'migrate'])
+    parser.add_argument('path', nargs='?')
+    parser.add_argument('extra', nargs='?')
     args = parser.parse_args()
     try:
+        if args.extra or (args.action != 'save' and not args.path):
+            parser.error(f'{args.action} arguments do not match its usage')
         if args.action == 'validate':
-            validate(json.loads(Path(args.path).read_text()))
+            validate(load(args.path))
             print('Valid checkpoint')
-        else:
+        elif args.action == 'find':
             for match in find(args.path):
                 print(match)
-    except (ValueError, OSError) as error:
+        elif args.action == 'save':
+            print(save(_document(args.path)))
+        else:
+            print(migrate(args.path))
+    except (ValueError, OSError, json.JSONDecodeError) as error:
         parser.exit(1, f'{error}\n')

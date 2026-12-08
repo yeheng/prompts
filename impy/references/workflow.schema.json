@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Logical workflow document passed to workflow.py save. Rows are stored in ~/.local/state/impy/workflow.sqlite3, not this JSON.",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -8,6 +8,8 @@
 
 Lead with the conclusion; order findings by severity. Distinguish merge blockers, issues to fix soon, optional improvements, and personal preferences. Each finding needs a location, trigger, impact, evidence, and concrete fix direction.
 
+In Verification Gaps, name an input that the specification implies or a call path can reach when no check covers it, and the behavior a reasonable caller would expect. Silence in the specification makes that input a gap. A merge blocker still needs a reachable trigger and evidence. Omit the section when no such input exists.
+
 Use this structure, translated into Chinese. Combine sections when repetitive; omit empty sections rather than manufacture findings.
 
 ```text

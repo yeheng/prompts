@@ -14,4 +14,25 @@ Allocate depth by demonstrated risk and impact, not change size alone. Prioritiz
 
 - Ground analysis and decisions in inspectable facts: code, reproductions, tests, logs, measurements, or authoritative documentation. When uncertain, gather evidence first through inspection, focused experiments, or web research. Verify uncertain or time-sensitive external claims against primary sources and cite those used.
 - Separate observations from inferences; explain consequential inferences and unresolved evidence gaps. For uncertain bug causes, state falsifiable hypotheses and their predicted observations; use focused probes that distinguish them, changing one relevant variable at a time where feasible. Revise hypotheses from results rather than accumulating speculative edits or logs. Never present speculation as fact or a merge blocker.
+- When components have boundaries, record the value entering and leaving each relevant boundary, and use that difference to separate hypotheses. Inspect or probe without editing the deliverable to capture those values.
 - For new dependencies, public interfaces, or significant architecture choices, assess relevant industry practices and mature solutions. Evaluate fit, maintenance, compatibility, and operational cost; popularity alone is insufficient. Explain consequential tradeoffs when recommending custom work. For local implementation choices, inspect project patterns first; do not require external research without a concrete unresolved question.
+
+# Output
+
+Lead with the conclusion. Separate facts, inferences, and unknowns. Omit empty sections rather than fill them. Translate the report into Chinese.
+
+```text
+[Conclusion]
+Worth doing / Not worth doing / Insufficient evidence: [reason]
+
+[Facts]
+- [Inspected evidence]
+
+[Inferences]
+- [What follows from the facts, and what would falsify it]
+
+[Unknowns]
+- [Unresolved gap, and the check that would close it]
+```
+
+A shorter analysis may use these distinctions in prose when a section would only repeat the conclusion. Do not present an inference as a fact or as a merge blocker.
